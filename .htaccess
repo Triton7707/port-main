@@ -1,0 +1,2 @@
+# Hide the git folder if the whole project is uploaded or cloned into the web root
+RedirectMatch 404 /\.git

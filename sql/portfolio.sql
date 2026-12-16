@@ -1,3 +1,6 @@
+CREATE DATABASE IF NOT EXISTS portfolio;
+USE portfolio;
+
 CREATE TABLE profile (
   id INT AUTO_INCREMENT PRIMARY KEY,
   full_name VARCHAR(100) NOT NULL,

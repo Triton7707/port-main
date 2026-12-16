@@ -40,11 +40,12 @@ class Profile {
         return $stmt->execute();
     }
 
-    // 🟢 Update existing profile
-    public function updateProfile($id, $data) {
-        $query = "UPDATE " . $this->table . "
-                  SET full_name=:full_name, title=:title, bio=:bio, email=:email, phone=:phone, profile_image=:profile_image
-                  WHERE id=:id";
+    // 🟢 Update the profile, or create it when that id doesn't exist yet
+    public function saveProfile($id, $data) {
+        $query = "INSERT INTO " . $this->table . " (id, full_name, title, bio, email, phone, profile_image)
+                  VALUES (:id, :full_name, :title, :bio, :email, :phone, :profile_image)
+                  ON DUPLICATE KEY UPDATE full_name=VALUES(full_name), title=VALUES(title), bio=VALUES(bio),
+                  email=VALUES(email), phone=VALUES(phone), profile_image=VALUES(profile_image)";
         $stmt = $this->conn->prepare($query);
 
         $stmt->bindParam(":id", $id);

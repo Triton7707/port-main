@@ -1,579 +1,369 @@
-import { login, logout, checkAuth } from "./api/auth.js"
+import { login, logout, getSession, changeCredentials } from "./api/auth.js"
 import { getProfile, updateProfile } from "./api/profile.js"
 import { getSkills, addSkill, updateSkill, deleteSkill } from "./api/skills.js"
 import { getProjects, addProject, updateProject, deleteProject } from "./api/projects.js"
 import { getEducation, addEducation, updateEducation, deleteEducation } from "./api/education.js"
 import { getHobbies, addHobby, updateHobby, deleteHobby } from "./api/hobbies.js"
+import { esc, safeLink, monthYear } from "./utils.js"
 
-let currentUser = null
-let currentTab = "profile"
-let profileData = null
+const PLACEHOLDER_IMAGE = "placeholder-user.jpg"
+const MAX_IMAGE_SIZE = 1600 // pixels, longest side
 
-document.addEventListener("DOMContentLoaded", async () => {
-  const isLoggedIn = await checkAuth()
-  if (isLoggedIn) {
-    currentUser = "admin"
-    renderDashboard()
-  } else {
-    renderLoginForm()
+// The four list tabs work the same way. Only these details differ.
+const sections = {
+  skills: {
+    title: "Skills",
+    singular: "skill",
+    load: getSkills,
+    add: addSkill,
+    update: updateSkill,
+    remove: deleteSkill,
+    fields: [
+      { name: "category", label: "Category (the card title)", max: 50, required: true, placeholder: "Languages", suggest: true },
+      { name: "skill_name", label: "Skills (comma separated)", max: 100, required: true, placeholder: "PHP, Python, Java" },
+      { name: "proficiency_level", label: "Proficiency (optional, not shown on the site)", max: 50 },
+    ],
+    show: (s) => ({ title: s.category, meta: [s.proficiency_level], text: s.skill_name }),
+  },
+  projects: {
+    title: "Projects",
+    singular: "project",
+    load: getProjects,
+    add: addProject,
+    update: updateProject,
+    remove: deleteProject,
+    fields: [
+      { name: "title", label: "Title", max: 150, required: true },
+      { name: "description", label: "Description", max: 5000, type: "textarea" },
+      { name: "tech_stack", label: "Tech stack (comma separated)", max: 255, placeholder: "PHP, MySQL" },
+      { name: "link", label: "Link", max: 247, placeholder: "https://…" },
+      { name: "project_date", label: "Date", type: "date" },
+    ],
+    show: (p) => ({ title: p.title, meta: [monthYear(p.project_date), p.tech_stack], text: p.description, link: p.link }),
+  },
+  education: {
+    title: "Education",
+    singular: "education",
+    load: getEducation,
+    add: addEducation,
+    update: updateEducation,
+    remove: deleteEducation,
+    fields: [
+      { name: "institution", label: "Institution", max: 255, required: true },
+      { name: "degree", label: "Degree", max: 255 },
+      { name: "field_of_study", label: "Field of study", max: 255 },
+      { name: "start_date", label: "Start date", type: "date" },
+      { name: "end_date", label: "End date (leave empty if ongoing)", type: "date" },
+      { name: "description", label: "Description", max: 5000, type: "textarea" },
+    ],
+    show: (e) => ({
+      title: e.institution,
+      meta: [e.degree, e.field_of_study, [monthYear(e.start_date), monthYear(e.end_date)].filter(Boolean).join(" – ")],
+      text: e.description,
+    }),
+  },
+  hobbies: {
+    title: "Hobbies",
+    singular: "hobby",
+    load: getHobbies,
+    add: addHobby,
+    update: updateHobby,
+    remove: deleteHobby,
+    fields: [
+      { name: "hobby_name", label: "Hobby name", max: 150, required: true },
+      { name: "description", label: "Description", max: 5000, type: "textarea" },
+    ],
+    show: (h) => ({ title: h.hobby_name, text: h.description }),
+  },
+}
+
+const app = document.getElementById("app")
+let session = null
+
+function showTemplate(id, target) {
+  target.replaceChildren(document.getElementById(id).content.cloneNode(true))
+}
+
+function showMessage(form, result, fallback) {
+  const el = form.querySelector(".form-msg")
+  el.textContent = result.message || fallback
+  el.className = `form-msg ${result.status === "success" ? "is-success" : "is-error"}`
+}
+
+// Runs a form's save action, with the button disabled so it can't be sent twice.
+async function submitForm(form, action) {
+  const button = form.querySelector('[type="submit"]')
+  button.disabled = true
+  try {
+    return await action(Object.fromEntries(new FormData(form)))
+  } finally {
+    button.disabled = false
   }
-})
+}
 
-function renderLoginForm() {
-  const app = document.getElementById("app")
-  const template = document.getElementById("loginTemplate")
-  app.innerHTML = ""
-  app.appendChild(template.content.cloneNode(true))
+// --- LOGIN ---
+function renderLogin(message) {
+  session = null
+  showTemplate("loginTemplate", app)
+  const form = document.getElementById("loginForm")
+  if (message) showMessage(form, { status: "error", message })
 
-  document.getElementById("loginForm").addEventListener("submit", async (e) => {
+  form.addEventListener("submit", async (e) => {
     e.preventDefault()
-    const username = document.getElementById("username").value
-    const password = document.getElementById("password").value
-    const errorMsg = document.getElementById("errorMsg")
-
-    const result = await login(username, password)
+    const result = await submitForm(form, (data) => login(data.username, data.password))
     if (result.logged_in) {
-      currentUser = "admin"
+      session = result
       renderDashboard()
     } else {
-      errorMsg.textContent = result.message || "Invalid credentials"
+      showMessage(form, result, "Login failed")
     }
   })
 }
 
+// --- DASHBOARD ---
 function renderDashboard() {
-  const app = document.getElementById("app")
-  const template = document.getElementById("dashboardTemplate")
-  app.innerHTML = ""
-  app.appendChild(template.content.cloneNode(true))
-
-  // Tab switching
+  showTemplate("dashboardTemplate", app)
   document.querySelectorAll(".tab-btn").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      document
-        .querySelectorAll(".tab-btn")
-        .forEach((b) => b.classList.remove("active", "border-cyan-500", "text-cyan-400"))
-      const button = e.currentTarget
-      button.classList.add("active", "border-cyan-500", "text-cyan-400")
-      currentTab = button.dataset.tab
-      renderTabContent()
-    })
+    // Everything except Account stays locked until the default password is replaced.
+    btn.disabled = session.must_change_password && btn.dataset.tab !== "account"
+    btn.addEventListener("click", () => openTab(btn.dataset.tab))
   })
-
-  // Logout with confirmation
   document.getElementById("logoutBtn").addEventListener("click", async () => {
-    if (confirm("Are you sure you want to logout?")) {
-      await logout()
-      renderLoginForm()
-    }
+    await logout()
+    renderLogin()
   })
-
-  renderTabContent()
+  openTab(session.must_change_password ? "account" : "profile")
 }
 
-async function renderTabContent() {
-  const content = document.getElementById("tabContent")
+function openTab(tab) {
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    const active = btn.dataset.tab === tab
+    btn.classList.toggle("active", active)
+    if (active) btn.setAttribute("aria-current", "true")
+    else btn.removeAttribute("aria-current")
+  })
+  // Each tab gets its own element, so a slow response can't write into another tab.
+  const content = document.createElement("div")
+  document.getElementById("tabContent").replaceChildren(content)
 
-  if (currentTab === "profile") {
-    const template = document.getElementById("profileTemplate")
-    content.innerHTML = ""
-    content.appendChild(template.content.cloneNode(true))
-    await renderProfileTab()
-  } else if (currentTab === "skills") {
-    const template = document.getElementById("skillsTemplate")
-    content.innerHTML = ""
-    content.appendChild(template.content.cloneNode(true))
-    await renderSkillsTab()
-  } else if (currentTab === "projects") {
-    const template = document.getElementById("projectsTemplate")
-    content.innerHTML = ""
-    content.appendChild(template.content.cloneNode(true))
-    await renderProjectsTab()
-  } else if (currentTab === "education") {
-    const template = document.getElementById("educationTemplate")
-    content.innerHTML = ""
-    content.appendChild(template.content.cloneNode(true))
-    await renderEducationTab()
-  } else if (currentTab === "hobbies") {
-    const template = document.getElementById("hobbiesTemplate")
-    content.innerHTML = ""
-    content.appendChild(template.content.cloneNode(true))
-    await renderHobbiesTab()
-  }
+  if (tab === "profile") renderProfile(content)
+  else if (tab === "account") renderAccount(content)
+  else renderSection(content, sections[tab])
 }
 
-async function renderProfileTab() {
-  profileData = await getProfile(1)
+// --- PROFILE TAB ---
+async function renderProfile(content) {
+  let profile = await getProfile()
+  showTemplate("profileTemplate", content)
+  const form = content.querySelector("#profileForm")
+  const preview = content.querySelector("#imagePreview")
+  const upload = content.querySelector("#imageUpload")
+  let uploadedImage = null
 
-  if (profileData?.profile_image) {
-    document.getElementById("imagePreview").innerHTML =
-      `<img src="${profileData.profile_image}" alt="Profile" class="w-full h-full object-cover">`
+  preview.addEventListener("error", () => {
+    if (!preview.src.endsWith(PLACEHOLDER_IMAGE)) preview.src = PLACEHOLDER_IMAGE
+  })
+
+  function fill() {
+    for (const name of ["full_name", "title", "email", "phone", "bio", "profile_image"]) {
+      form.elements[name].value = profile?.[name] || ""
+    }
+    upload.value = ""
+    uploadedImage = null
+    preview.src = profile?.profile_image || PLACEHOLDER_IMAGE
+    form.querySelector(".form-msg").textContent = ""
   }
+  fill()
 
-  document.getElementById("full_name").value = profileData?.full_name || ""
-  document.getElementById("title").value = profileData?.title || ""
-  document.getElementById("email").value = profileData?.email || ""
-  document.getElementById("phone").value = profileData?.phone || ""
-  document.getElementById("bio").value = profileData?.bio || ""
-  document.getElementById("profile_image").value = profileData?.profile_image || ""
-
-  const imageUploadInput = document.getElementById("imageUpload")
-  const profileImageInput = document.getElementById("profile_image")
-  const imagePreview = document.getElementById("imagePreview")
-
-  imageUploadInput.addEventListener("change", (e) => {
-    const file = e.target.files[0]
-    if (file) {
-      const reader = new FileReader()
-      reader.onload = (event) => {
-        const base64 = event.target.result
-        profileImageInput.value = base64
-        imagePreview.innerHTML = `<img src="${base64}" alt="Profile" class="w-full h-full object-cover">`
-      }
-      reader.readAsDataURL(file)
+  upload.addEventListener("change", async () => {
+    if (!upload.files[0]) return
+    try {
+      uploadedImage = await readImage(upload.files[0])
+      preview.src = uploadedImage
+    } catch {
+      upload.value = ""
+      showMessage(form, { status: "error", message: "That file is not an image this browser can read." })
     }
   })
-
-  profileImageInput.addEventListener("change", (e) => {
-    if (e.target.value) {
-      imagePreview.innerHTML = `<img src="${e.target.value}" alt="Profile" class="w-full h-full object-cover">`
-    }
+  form.elements.profile_image.addEventListener("change", (e) => {
+    upload.value = ""
+    uploadedImage = null
+    preview.src = e.target.value || PLACEHOLDER_IMAGE
   })
+  content.querySelector("#resetProfile").addEventListener("click", fill)
 
-  document.getElementById("profileFormEl").addEventListener("submit", async (e) => {
+  form.addEventListener("submit", async (e) => {
     e.preventDefault()
-    const updated = await updateProfile({
-      id: 1,
-      full_name: document.getElementById("full_name").value,
-      title: document.getElementById("title").value,
-      email: document.getElementById("email").value,
-      phone: document.getElementById("phone").value,
-      bio: document.getElementById("bio").value,
-      profile_image: document.getElementById("profile_image").value,
-    })
-    const msg = document.getElementById("profileMsg")
-    msg.textContent = updated.message || "Updated successfully!"
-    msg.className = updated.status === "success" ? "text-green-400 text-sm mt-2" : "text-red-400 text-sm mt-2"
-  })
-
-  document.getElementById("cancelBtn").addEventListener("click", () => {
-    document.getElementById("profileFormEl").reset()
-    document.getElementById("full_name").value = profileData?.full_name || ""
-    document.getElementById("title").value = profileData?.title || ""
-    document.getElementById("email").value = profileData?.email || ""
-    document.getElementById("phone").value = profileData?.phone || ""
-    document.getElementById("bio").value = profileData?.bio || ""
-    document.getElementById("profile_image").value = profileData?.profile_image || ""
-    imagePreview.innerHTML = profileData?.profile_image
-      ? `<img src="${profileData.profile_image}" alt="Profile" class="w-full h-full object-cover">`
-      : `<span class="text-slate-500 text-sm">No image</span>`
+    const result = await submitForm(form, (data) =>
+      updateProfile({ ...data, profile_image: uploadedImage || data.profile_image }),
+    )
+    if (result.status === "success") {
+      profile = result.data
+      fill()
+    }
+    showMessage(form, result, "Could not save the profile")
   })
 }
 
-async function renderSkillsTab() {
-  const skills = await getSkills()
-  document.getElementById("skillCount").textContent = skills.length
-
-  const skillsList = document.getElementById("skillsList")
-  skillsList.innerHTML = ""
-
-  if (skills.length === 0) {
-    skillsList.innerHTML = `<p class="text-slate-400 text-sm">No skills added yet</p>`
-  } else {
-    skills.forEach((skill) => {
-      const skillEl = document.createElement("div")
-      skillEl.className = "skill-item flex justify-between items-center p-3 bg-slate-800 rounded hover:bg-slate-750 transition"
-      skillEl.dataset.id = skill.id
-      skillEl.innerHTML = `
-        <div>
-          <p class="font-medium">${skill.skill_name}</p>
-          <p class="text-sm text-slate-400">${skill.proficiency_level}</p>
-        </div>
-        <div class="flex gap-2">
-          <button class="edit-skill px-3 py-1 bg-cyan-500 hover:bg-cyan-600 text-slate-900 rounded text-sm" data-id="${skill.id}">Edit</button>
-          <button class="delete-skill px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-sm" data-id="${skill.id}">Delete</button>
-        </div>
-      `
-      skillsList.appendChild(skillEl)
-    })
-
-    document.querySelectorAll(".delete-skill").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        const skillId = e.target.dataset.id
-        if (confirm("Delete this skill?")) {
-          await deleteSkill(skillId)
-          renderSkillsTab()
-        }
-      })
-    })
-
-    document.querySelectorAll('.edit-skill').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        const id = e.target.dataset.id
-        const skill = skills.find((s) => s.id == id)
-        const el = e.target.closest('.skill-item')
-        if (!skill || !el) return
-
-        el.innerHTML = `
-          <div class="flex-1 grid grid-cols-3 gap-2">
-            <input class="edit-skill-name px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${skill.skill_name}">
-            <input class="edit-skill-level px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${skill.proficiency_level}">
-            <input class="edit-skill-cat px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${skill.category || ''}">
-          </div>
-          <div class="flex gap-2">
-            <button class="save-skill px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-sm">Save</button>
-            <button class="cancel-skill px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm">Cancel</button>
-          </div>
-        `
-
-        el.querySelector('.save-skill').addEventListener('click', async () => {
-          const updated = {
-            id: id,
-            skill_name: el.querySelector('.edit-skill-name').value.trim(),
-            proficiency_level: el.querySelector('.edit-skill-level').value.trim(),
-            category: el.querySelector('.edit-skill-cat').value.trim(),
-          }
-          const res = await updateSkill(updated)
-          if (res.status === 'success') {
-            renderSkillsTab()
-          } else {
-            alert(res.message || 'Failed to update skill')
-          }
-        })
-
-        el.querySelector('.cancel-skill').addEventListener('click', () => renderSkillsTab())
-      })
-    })
+// Shrinks large photos before upload, so they stay under hosting size limits and load fast.
+async function readImage(file) {
+  const bitmap = await createImageBitmap(file)
+  if (file.size > 500 * 1024) {
+    const scale = Math.min(1, MAX_IMAGE_SIZE / Math.max(bitmap.width, bitmap.height))
+    const canvas = document.createElement("canvas")
+    canvas.width = Math.round(bitmap.width * scale)
+    canvas.height = Math.round(bitmap.height * scale)
+    const ctx = canvas.getContext("2d")
+    ctx.fillStyle = "#fff" // JPEG has no transparency
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL("image/jpeg", 0.85)
   }
-
-  const addSkillForm = document.getElementById("addSkillForm")
-  if (addSkillForm) {
-    addSkillForm.onsubmit = async (e) => {
-      e.preventDefault()
-      const result = await addSkill({
-        skill_name: document.getElementById("skill_name").value,
-        proficiency_level: document.getElementById("proficiency_level").value,
-        category: document.getElementById("category").value || "Technical",
-      })
-      document.getElementById("skillMsg").textContent = result.message || "Skill added!"
-      document.getElementById("skillMsg").className =
-        result.status === "success" ? "text-green-400 text-sm mt-2" : "text-red-400 text-sm mt-2"
-      if (result.status === "success") {
-        addSkillForm.reset()
-        setTimeout(() => renderSkillsTab(), 1000)
-      }
-    }
-  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result)
+    reader.onerror = reject
+    reader.readAsDataURL(file)
+  })
 }
 
-async function renderProjectsTab() {
-  const projects = await getProjects()
-  document.getElementById("projectCount").textContent = projects.length
-
-  const projectsList = document.getElementById("projectsList")
-  projectsList.innerHTML = ""
-
-  if (projects.length === 0) {
-    projectsList.innerHTML = `<p class="text-slate-400 text-sm">No projects added yet</p>`
-  } else {
-    projects.forEach((project) => {
-      const projectEl = document.createElement("div")
-      projectEl.className = "project-item p-4 bg-slate-800 rounded hover:bg-slate-750 transition"
-      projectEl.dataset.id = project.id
-      projectEl.innerHTML = `
-        <div class="flex justify-between items-start mb-2">
-          <div class="flex-1">
-            <p class="font-medium text-white">${project.title}</p>
-            <p class="text-sm text-slate-400">${project.description || "No description"}</p>
-            <p class="text-xs text-slate-500 mt-1">${project.tech_stack || "No tech stack"}</p>
-            ${project.link ? `<a href="${project.link}" target="_blank" class="text-cyan-400 hover:text-cyan-300 text-sm inline-block mt-2">View Project →</a>` : ""}
-          </div>
-          <div class="flex gap-2">
-            <button class="edit-project px-3 py-1 bg-cyan-500 hover:bg-cyan-600 text-slate-900 rounded text-sm" data-id="${project.id}">Edit</button>
-            <button class="delete-project px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-sm" data-id="${project.id}">Delete</button>
-          </div>
-        </div>
-      `
-      projectsList.appendChild(projectEl)
-    })
-
-    document.querySelectorAll(".delete-project").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        const projectId = e.target.dataset.id
-        if (confirm("Delete this project?")) {
-          await deleteProject(projectId)
-          renderProjectsTab()
-        }
-      })
-    })
-
-    document.querySelectorAll('.edit-project').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        const id = e.target.dataset.id
-        const project = projects.find((p) => p.id == id)
-        const el = e.target.closest('.project-item')
-        if (!project || !el) return
-
-        el.innerHTML = `
-          <div class="grid grid-cols-1 gap-2">
-            <input class="edit-proj-title px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${project.title}">
-            <textarea class="edit-proj-desc px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white">${project.description || ''}</textarea>
-            <input class="edit-proj-tech px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${project.tech_stack || ''}">
-            <input class="edit-proj-link px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${project.link || ''}">
-          </div>
-          <div class="flex gap-2 mt-2">
-            <button class="save-project px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-sm">Save</button>
-            <button class="cancel-project px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm">Cancel</button>
-          </div>
-        `
-
-        el.querySelector('.save-project').addEventListener('click', async () => {
-          const updated = {
-            id: id,
-            title: el.querySelector('.edit-proj-title').value.trim(),
-            description: el.querySelector('.edit-proj-desc').value.trim(),
-            tech_stack: el.querySelector('.edit-proj-tech').value.trim(),
-            link: el.querySelector('.edit-proj-link').value.trim(),
-          }
-          const res = await updateProject(updated)
-          if (res.status === 'success') {
-            renderProjectsTab()
-          } else {
-            alert(res.message || 'Failed to update project')
-          }
-        })
-
-        el.querySelector('.cancel-project').addEventListener('click', () => renderProjectsTab())
-      })
-    })
-  }
-
-  const addProjectForm = document.getElementById("addProjectForm")
-  if (addProjectForm) {
-    addProjectForm.onsubmit = async (e) => {
-      e.preventDefault()
-      const result = await addProject({
-        title: document.getElementById("proj_title").value,
-        description: document.getElementById("proj_description").value,
-        tech_stack: document.getElementById("proj_tech_stack").value,
-        link: document.getElementById("proj_link").value,
-        project_date: new Date().toISOString().split("T")[0],
-      })
-      document.getElementById("projectMsg").textContent = result.message || "Project added!"
-      document.getElementById("projectMsg").className =
-        result.status === "success" ? "text-green-400 text-sm mt-2" : "text-red-400 text-sm mt-2"
-      if (result.status === "success") {
-        addProjectForm.reset()
-        setTimeout(() => renderProjectsTab(), 1000)
-      }
-    }
-  }
+// --- SKILLS, PROJECTS, EDUCATION AND HOBBIES TABS ---
+function fieldHtml(field) {
+  const attributes = [
+    `name="${field.name}"`,
+    field.max ? `maxlength="${field.max}"` : "",
+    field.placeholder ? `placeholder="${field.placeholder}"` : "",
+    field.required ? "required" : "",
+    field.suggest ? `list="${field.name}_list"` : "",
+  ].join(" ")
+  const suggestions = field.suggest ? `<datalist id="${field.name}_list"></datalist>` : ""
+  return field.type === "textarea"
+    ? `<label>${field.label}<textarea rows="4" ${attributes}></textarea></label>`
+    : `<label>${field.label}<input type="${field.type || "text"}" ${attributes}>${suggestions}</label>`
 }
 
-// --- EDUCATION TAB ---
-async function renderEducationTab() {
-  const education = await getEducation()
-  document.getElementById("educationCount").textContent = education.length
-
-  const educationList = document.getElementById("educationList")
-  educationList.innerHTML = ""
-
-  if (education.length === 0) {
-    educationList.innerHTML = `<p class="text-slate-400 text-sm">No education entries yet</p>`
-  } else {
-    education.forEach((edu) => {
-      const eduEl = document.createElement("div")
-      eduEl.className = "education-item p-4 bg-slate-800 rounded hover:bg-slate-750 transition"
-      eduEl.dataset.id = edu.id
-      eduEl.innerHTML = `
-        <div class="flex justify-between items-start mb-2">
-          <div class="flex-1">
-            <p class="font-medium text-white">${edu.institution} — ${edu.degree || ''}</p>
-            <p class="text-sm text-slate-400">${edu.field_of_study || ''}</p>
-            <p class="text-xs text-slate-500 mt-1">${edu.start_date || ''}${edu.end_date ? ' — ' + edu.end_date : ''}</p>
-            <p class="text-sm text-slate-300 mt-2">${edu.description || ''}</p>
-          </div>
-          <div class="flex gap-2">
-            <button class="edit-education px-3 py-1 bg-cyan-500 hover:bg-cyan-600 text-slate-900 rounded text-sm" data-id="${edu.id}">Edit</button>
-            <button class="delete-education px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-sm" data-id="${edu.id}">Delete</button>
-          </div>
-        </div>
-      `
-      educationList.appendChild(eduEl)
-    })
-
-    document.querySelectorAll(".delete-education").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        const id = e.target.dataset.id
-        if (confirm("Delete this education entry?")) {
-          await deleteEducation(id)
-          renderEducationTab()
-        }
-      })
-    })
-
-    document.querySelectorAll('.edit-education').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        const id = e.target.dataset.id
-        const edu = education.find((ed) => ed.id == id)
-        const el = e.target.closest('.education-item')
-        if (!edu || !el) return
-
-        el.innerHTML = `
-          <div class="grid grid-cols-1 gap-2">
-            <input class="edit-edu-institution px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${edu.institution}">
-            <input class="edit-edu-degree px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${edu.degree || ''}">
-            <input class="edit-edu-field px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${edu.field_of_study || ''}">
-            <div class="grid grid-cols-2 gap-2">
-              <input type="date" class="edit-edu-start px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${edu.start_date || ''}">
-              <input type="date" class="edit-edu-end px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${edu.end_date || ''}">
-            </div>
-            <textarea class="edit-edu-desc px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white">${edu.description || ''}</textarea>
-          </div>
-          <div class="flex gap-2 mt-2">
-            <button class="save-education px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-sm">Save</button>
-            <button class="cancel-education px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm">Cancel</button>
-          </div>
-        `
-
-        el.querySelector('.save-education').addEventListener('click', async () => {
-          const updated = {
-            id: id,
-            institution: el.querySelector('.edit-edu-institution').value.trim(),
-            degree: el.querySelector('.edit-edu-degree').value.trim(),
-            field_of_study: el.querySelector('.edit-edu-field').value.trim(),
-            start_date: el.querySelector('.edit-edu-start').value || null,
-            end_date: el.querySelector('.edit-edu-end').value || null,
-            description: el.querySelector('.edit-edu-desc').value.trim(),
-          }
-          const res = await updateEducation(updated)
-          if (res.status === 'success') {
-            renderEducationTab()
-          } else {
-            alert(res.message || 'Failed to update education')
-          }
-        })
-
-        el.querySelector('.cancel-education').addEventListener('click', () => renderEducationTab())
-      })
-    })
-  }
-
-  const addEducationForm = document.getElementById("addEducationForm")
-  if (addEducationForm) {
-    addEducationForm.onsubmit = async (e) => {
-      e.preventDefault()
-      const result = await addEducation({
-        institution: document.getElementById("edu_institution").value,
-        degree: document.getElementById("edu_degree").value,
-        field_of_study: document.getElementById("edu_field").value,
-        start_date: document.getElementById("edu_start").value || null,
-        end_date: document.getElementById("edu_end").value || null,
-        description: document.getElementById("edu_description").value,
-      })
-      document.getElementById("educationMsg").textContent = result.message || "Education added!"
-      document.getElementById("educationMsg").className =
-        result.status === "success" ? "text-green-400 text-sm mt-2" : "text-red-400 text-sm mt-2"
-      if (result.status === "success") {
-        addEducationForm.reset()
-        setTimeout(() => renderEducationTab(), 1000)
-      }
-    }
-  }
+function itemHtml(section, item) {
+  const { title, meta = [], text, link } = section.show(item)
+  const details = meta.filter(Boolean).map(esc).join(" · ")
+  return `
+    <article class="item">
+      <div class="item-body">
+        <h3>${esc(title)}</h3>
+        ${details ? `<p class="item-meta">${details}</p>` : ""}
+        ${text ? `<p>${esc(text)}</p>` : ""}
+        ${safeLink(link) ? `<a href="${esc(link)}" target="_blank" rel="noopener">View project →</a>` : ""}
+      </div>
+      <div class="item-actions">
+        <button type="button" class="btn btn-small" data-edit="${item.id}" aria-label="Edit ${esc(title)}">Edit</button>
+        <button type="button" class="btn btn-small btn-danger" data-delete="${item.id}" aria-label="Delete ${esc(title)}">Delete</button>
+      </div>
+    </article>`
 }
 
-  // --- HOBBIES TAB ---
-async function renderHobbiesTab() {
-  const hobbies = await getHobbies()
-  document.getElementById("hobbyCount").textContent = hobbies.length
+async function renderSection(content, section) {
+  showTemplate("listTemplate", content)
+  const form = content.querySelector("#itemForm")
+  const list = content.querySelector("#itemList")
+  const cancel = content.querySelector("#cancelEdit")
+  let items = []
+  let editingId = null
 
-  const hobbiesList = document.getElementById("hobbiesList")
-  hobbiesList.innerHTML = ""
+  content.querySelector("#listTitle").textContent = section.title
+  content.querySelector("#formFields").innerHTML = section.fields.map(fieldHtml).join("")
 
-  if (hobbies.length === 0) {
-    hobbiesList.innerHTML = `<p class="text-slate-400 text-sm">No hobbies added yet</p>`
-  } else {
-    hobbies.forEach((hobby) => {
-      const hEl = document.createElement("div")
-      hEl.className = "hobby-item flex justify-between items-center p-3 bg-slate-800 rounded hover:bg-slate-750 transition"
-      hEl.dataset.id = hobby.id
-      hEl.innerHTML = `
-        <div>
-          <p class="font-medium">${hobby.hobby_name}</p>
-          <p class="text-sm text-slate-400">${hobby.description || ''}</p>
-        </div>
-        <div class="flex gap-2">
-          <button class="edit-hobby px-3 py-1 bg-cyan-500 hover:bg-cyan-600 text-slate-900 rounded text-sm" data-id="${hobby.id}">Edit</button>
-          <button class="delete-hobby px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-sm" data-id="${hobby.id}">Delete</button>
-        </div>
-      `
-      hobbiesList.appendChild(hEl)
-    })
-
-    document.querySelectorAll(".delete-hobby").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        const id = e.target.dataset.id
-        if (confirm("Delete this hobby?")) {
-          await deleteHobby(id)
-          renderHobbiesTab()
-        }
-      })
-    })
-
-    document.querySelectorAll('.edit-hobby').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        const id = e.target.dataset.id
-        const hobby = hobbies.find((h) => h.id == id)
-        const el = e.target.closest('.hobby-item')
-        if (!hobby || !el) return
-
-        el.innerHTML = `
-          <div class="flex-1 grid grid-cols-1 gap-2">
-            <input class="edit-hobby-name px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white" value="${hobby.hobby_name}">
-            <textarea class="edit-hobby-desc px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white">${hobby.description || ''}</textarea>
-          </div>
-          <div class="flex gap-2">
-            <button class="save-hobby px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-sm">Save</button>
-            <button class="cancel-hobby px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm">Cancel</button>
-          </div>
-        `
-
-        el.querySelector('.save-hobby').addEventListener('click', async () => {
-          const updated = {
-            id: id,
-            hobby_name: el.querySelector('.edit-hobby-name').value.trim(),
-            description: el.querySelector('.edit-hobby-desc').value.trim(),
-          }
-          const res = await updateHobby(updated)
-          if (res.status === 'success') {
-            renderHobbiesTab()
-          } else {
-            alert(res.message || 'Failed to update hobby')
-          }
-        })
-
-        el.querySelector('.cancel-hobby').addEventListener('click', () => renderHobbiesTab())
-      })
-    })
+  // With an item the form edits it, without one the form adds a new one.
+  function setForm(item) {
+    editingId = item?.id ?? null
+    for (const { name } of section.fields) form.elements[name].value = item?.[name] ?? ""
+    content.querySelector("#formTitle").textContent = `${item ? "Edit" : "Add"} ${section.singular}`
+    form.querySelector('[type="submit"]').textContent = item ? "Save changes" : `Add ${section.singular}`
+    form.querySelector(".form-msg").textContent = ""
+    cancel.hidden = !item
   }
 
-  const addHobbyForm = document.getElementById("addHobbyForm")
-  if (addHobbyForm) {
-    addHobbyForm.onsubmit = async (e) => {
-      e.preventDefault()
-      const result = await addHobby({
-        hobby_name: document.getElementById("hobby_name").value,
-        description: document.getElementById("hobby_description").value,
-      })
-      console.log("addHobby result:", result)
-      document.getElementById("hobbyMsg").textContent = result.message || "Hobby added!"
-      document.getElementById("hobbyMsg").className =
-        result.status === "success" ? "text-green-400 text-sm mt-2" : "text-red-400 text-sm mt-2"
-      if (result.status === "success") {
-        addHobbyForm.reset()
-        setTimeout(() => renderHobbiesTab(), 1000)
-      }
+  async function refresh() {
+    items = await section.load()
+    content.querySelector("#itemCount").textContent = items.length
+    // Offer values already in use, so the same category is easy to pick again.
+    for (const { name } of section.fields.filter((field) => field.suggest)) {
+      const used = [...new Set(items.map((item) => item[name]).filter(Boolean))]
+      content.querySelector(`#${name}_list`).innerHTML = used.map((value) => `<option value="${esc(value)}">`).join("")
     }
+    list.innerHTML = items.length
+      ? items.map((item) => itemHtml(section, item)).join("")
+      : `<p class="empty">Nothing here yet. Use the form to add the first one.</p>`
   }
+
+  cancel.addEventListener("click", () => setForm(null))
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault()
+    const id = editingId
+    const result = await submitForm(form, (data) => (id ? section.update({ ...data, id }) : section.add(data)))
+    if (result.status === "success") {
+      setForm(null)
+      await refresh()
+    }
+    showMessage(form, result, "Could not save")
+  })
+
+  list.addEventListener("click", async (e) => {
+    const { edit, delete: deleteId } = e.target.dataset
+    if (edit) {
+      setForm(items.find((item) => item.id == edit))
+      form.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      form.elements[section.fields[0].name].focus({ preventScroll: true })
+    } else if (deleteId) {
+      const item = items.find((i) => i.id == deleteId)
+      if (!confirm(`Delete "${section.show(item).title}"? This can't be undone.`)) return
+      const result = await section.remove(deleteId)
+      if (editingId == deleteId) setForm(null)
+      await refresh()
+      showMessage(form, result, "Could not delete")
+    }
+  })
+
+  setForm(null)
+  await refresh()
 }
 
+// --- ACCOUNT TAB ---
+function renderAccount(content) {
+  showTemplate("accountTemplate", content)
+  const form = content.querySelector("#accountForm")
+  form.elements.username.value = session.username
+  content.querySelector("#accountNotice").hidden = !session.must_change_password
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault()
+    if (form.elements.new_password.value !== form.elements.repeat_password.value) {
+      showMessage(form, { status: "error", message: "The new passwords don't match" })
+      return
+    }
+    const result = await submitForm(form, changeCredentials)
+    if (result.status === "success") {
+      const wasLocked = session.must_change_password
+      session = result
+      if (wasLocked) {
+        renderDashboard()
+        return
+      }
+      form.reset()
+      form.elements.username.value = session.username
+    }
+    showMessage(form, result, "Could not save")
+  })
+}
+
+// --- START ---
+document.addEventListener("session-expired", () => {
+  if (session) renderLogin("Your session has expired. Please log in again.")
+})
+
+const current = await getSession()
+if (current.logged_in) {
+  session = current
+  renderDashboard()
+} else {
+  renderLogin(current.status === "error" ? current.message : "")
+}

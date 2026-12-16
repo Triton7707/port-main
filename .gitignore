@@ -1,0 +1,2 @@
+# Real database credentials stay out of git
+/config/config.php
